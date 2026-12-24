@@ -4,7 +4,10 @@
 #include <graphics/graphics.h>
 #include <core/process.h>
 #include <core/scheduler.h>
+#include <core/syscall.h>
+#include <core/elf64.h>
 #include <gui/compositor.h>
+#include <arch/x86_64/gdt.h>
 #include <arch/x86_64/smp.h>
 #include <runtime/serial.h>
 #include <gui/cursor.h>
@@ -13,9 +16,11 @@
 #include <drivers/pci.h>
 #include <drivers/xhci.h>
 #include <memory/pmm.h>
+#include <memory/vmm.h>
 #include <memory/kheap.h>
 #include <memory/dma.h>
 #include <drivers/usb_hid_mouse.h>
+#include <drivers/usb_hid_keyboard.h>
 
 __attribute__((used, section(".limine_requests_start"))) static volatile uint64_t limine_requests_start_marker[] = LIMINE_REQUESTS_START_MARKER;
 
@@ -38,6 +43,11 @@ __attribute__((used, section(".limine_requests"))) static volatile struct limine
     .response = 0,
     .flags = 0};
 
+__attribute__((used, section(".limine_requests"))) static volatile struct limine_module_request module_request = {
+    .id = LIMINE_MODULE_REQUEST_ID,
+    .revision = 0,
+    .response = 0};
+
 __attribute__((used, section(".limine_requests_end"))) static volatile uint64_t limine_requests_end_marker[] = LIMINE_REQUESTS_END_MARKER;
 
 #define RGB(r, g, b) framebuffer_rgb((r), (g), (b))
@@ -45,13 +55,14 @@ __attribute__((used, section(".limine_requests_end"))) static volatile uint64_t 
 #define MENU_X 8
 #define MENU_Y 42
 #define MENU_W 176
-#define MENU_H 194
+#define MENU_H 217
 #define CURSOR_W 16
 #define CURSOR_H 20
 #define WINDOW_W 420
 #define WINDOW_H 240
 #define MAX_WINDOWS 8
 #define USB_MOUSE_LIMIT 32
+#define NOTEPAD_RAM_CAP 4096
 
 static const uint32_t COLOR_BACKGROUND = 0x00213B60;
 static const uint32_t COLOR_BAR = 0x00132642;
@@ -70,11 +81,18 @@ struct app_window
     int app;
     int x;
     int y;
+    char *note_buf;
+    int note_cap;
+    char text[256];
+    int text_len;
+    char term_out[96];
 };
 
 static uint8_t usb_slot_ids[USB_MOUSE_LIMIT];
 static uint8_t usb_speeds[USB_MOUSE_LIMIT];
 static uint8_t usb_mouse_count;
+static uint8_t usb_kbd_slots[USB_MOUSE_LIMIT];
+static uint8_t usb_kbd_count;
 
 static struct app_window windows[MAX_WINDOWS];
 static int window_count;
@@ -243,10 +261,11 @@ static void draw_menu(void)
     draw_menu_item(70, "Notepad");
     draw_menu_item(93, "File Manager");
     draw_menu_item(116, "Terminal");
+    draw_menu_item(139, "Run hello.elf");
 
-    fill_rect(MENU_X + 10, 141, MENU_W - 20, 1, COLOR_BORDER);
-    draw_menu_item(148, "Shutdown");
-    draw_menu_item(171, "Reboot");
+    fill_rect(MENU_X + 10, 164, MENU_W - 20, 1, COLOR_BORDER);
+    draw_menu_item(171, "Shutdown");
+    draw_menu_item(194, "Reboot");
 }
 
 static void draw_overlay(void)
@@ -261,11 +280,121 @@ static void draw_cursor_layer(void)
     cursor_draw_overlay(cursor_x, cursor_y);
 }
 
-static void draw_window_surface(struct comp_window *cwin, int app)
+static void draw_notepad_content(struct gfx_surface *s, const struct app_window *awin, int w, int h)
 {
-    if (!cwin || !cwin->surface.pixels)
+    const int box_x = 12;
+    const int box_y = 42;
+    const int box_w = w - 24;
+    const int box_h = h - 72;
+    const int pad_x = 8;
+    const int pad_y = 8;
+    const int max_cols = (box_w - pad_x * 2) / 8;
+    const int max_rows = (box_h - pad_y * 2) / 16;
+
+    graphics_surface_fill_rect(s, box_x, box_y, box_w, box_h, RGB(15, 22, 34));
+    graphics_surface_fill_rect(s, box_x, box_y, box_w, 1, COLOR_BORDER);
+    graphics_surface_fill_rect(s, box_x, box_y + box_h - 1, box_w, 1, COLOR_BORDER);
+
+    const char *buf = awin->note_buf ? awin->note_buf : awin->text;
+    int len = awin->text_len;
+
+    /* Pass 1: count total wrapped lines to compute scroll offset. */
+    int total_rows = 1;
+    int col = 0;
+    for (int i = 0; i < len;)
+    {
+        uint8_t c = (uint8_t)buf[i];
+        int char_bytes = 1;
+        if ((c & 0xE0u) == 0xC0u) char_bytes = 2;
+        else if ((c & 0xF0u) == 0xE0u) char_bytes = 3;
+        else if ((c & 0xF8u) == 0xF0u) char_bytes = 4;
+
+        if (c == '\n')
+        {
+            total_rows++;
+            col = 0;
+        }
+        else
+        {
+            if (col >= max_cols)
+            {
+                total_rows++;
+                col = 0;
+            }
+            col++;
+        }
+        i += char_bytes;
+    }
+
+    int scroll_row = total_rows > max_rows ? (total_rows - max_rows) : 0;
+
+    if (len == 0)
+    {
+        graphics_surface_draw_text(s, box_x + pad_x, box_y + pad_y, "Klavye ile yazabilirsiniz...", COLOR_MUTED, 1);
+    }
+
+    /* Pass 2: render visible lines. */
+    int row = 0;
+    col = 0;
+    for (int i = 0; i < len;)
+    {
+        uint8_t c = (uint8_t)buf[i];
+        int char_bytes = 1;
+        if ((c & 0xE0u) == 0xC0u) char_bytes = 2;
+        else if ((c & 0xF0u) == 0xE0u) char_bytes = 3;
+        else if ((c & 0xF8u) == 0xF0u) char_bytes = 4;
+
+        if (c == '\n')
+        {
+            row++;
+            col = 0;
+        }
+        else
+        {
+            if (col >= max_cols)
+            {
+                row++;
+                col = 0;
+            }
+
+            if (row >= scroll_row && row < scroll_row + max_rows)
+            {
+                char ch_utf8[5] = {0, 0, 0, 0, 0};
+                for (int b = 0; b < char_bytes && i + b < len; b++)
+                    ch_utf8[b] = buf[i + b];
+
+                int draw_x = box_x + pad_x + col * 8;
+                int draw_y = box_y + pad_y + (row - scroll_row) * 16;
+                graphics_surface_draw_text(s, draw_x, draw_y, ch_utf8, COLOR_TEXT, 1);
+            }
+            col++;
+        }
+        i += char_bytes;
+    }
+
+    /* Draw cursor bar at current (row, col). */
+    if (col >= max_cols)
+    {
+        row++;
+        col = 0;
+    }
+    if (row >= scroll_row && row < scroll_row + max_rows)
+    {
+        int cur_x = box_x + pad_x + col * 8;
+        int cur_y = box_y + pad_y + (row - scroll_row) * 16;
+        graphics_surface_fill_rect(s, cur_x, cur_y + 1, 2, 14, COLOR_ACCENT);
+    }
+
+    /* Footer bar */
+    graphics_surface_draw_text(s, box_x, h - 22, "Not Defteri", COLOR_MUTED, 1);
+}
+
+static void draw_window_surface(struct comp_window *cwin, const struct app_window *awin)
+{
+    if (!cwin || !cwin->surface.pixels || !awin)
         return;
 
+    int app = awin->app;
     struct gfx_surface *s = &cwin->surface;
     int w = cwin->width;
     int h = cwin->height;
@@ -289,8 +418,7 @@ static void draw_window_surface(struct comp_window *cwin, int app)
         graphics_surface_draw_text(s, 18, 174, "Version 0.1", COLOR_MUTED, 1);
         break;
     case 2:
-        graphics_surface_draw_text(s, 18, 48, "Notepad is not implemented yet.", COLOR_MUTED, 1);
-        graphics_surface_draw_text(s, 18, 72, "Text editing will come later.", COLOR_MUTED, 1);
+        draw_notepad_content(s, awin, w, h);
         break;
     case 3:
         graphics_surface_draw_text(s, 18, 48, "File Manager", COLOR_TEXT, 1);
@@ -298,9 +426,14 @@ static void draw_window_surface(struct comp_window *cwin, int app)
         break;
     case 4:
         graphics_surface_fill_rect(s, 12, 43, w - 24, h - 55, RGB(5, 12, 20));
-        graphics_surface_draw_text(s, 22, 54, "MyOS terminal", COLOR_ACCENT, 1);
-        graphics_surface_draw_text(s, 22, 78, "Shell not implemented.", COLOR_TEXT, 1);
-        graphics_surface_draw_text(s, 22, 102, "> _", COLOR_TEXT, 1);
+        graphics_surface_draw_text(s, 22, 54, "MyOS terminal (TR-Q) - 'help'", COLOR_ACCENT, 1);
+        graphics_surface_draw_text(s, 22, 78, ">", COLOR_ACCENT, 1);
+        if (awin->text_len > 0)
+            graphics_surface_draw_text(s, 36, 78, awin->text, COLOR_TEXT, 1);
+        else
+            graphics_surface_draw_text(s, 36, 78, "_", COLOR_TEXT, 1);
+        if (awin->term_out[0] != '\0')
+            graphics_surface_draw_text(s, 22, 108, awin->term_out, COLOR_MUTED, 1);
         break;
     }
 }
@@ -322,6 +455,13 @@ static void remove_window(int index)
 {
     if (index < 0 || index >= window_count)
         return;
+
+    if (windows[index].note_buf)
+    {
+        kfree(windows[index].note_buf);
+        windows[index].note_buf = NULL;
+        windows[index].note_cap = 0;
+    }
 
     for (int i = index; i < window_count - 1; i++)
         windows[i] = windows[i + 1];
@@ -369,14 +509,29 @@ static void open_app(int app)
         return;
     }
 
-    draw_window_surface(cwin, app);
+    struct app_window *awin = &windows[window_count++];
+    awin->comp_id = cwin->id;
+    awin->pid = pid;
+    awin->app = app;
+    awin->x = x;
+    awin->y = y;
+    awin->text[0] = '\0';
+    awin->text_len = 0;
+    awin->term_out[0] = '\0';
+    awin->note_buf = NULL;
+    awin->note_cap = 0;
 
-    windows[window_count++] = (struct app_window){
-        .comp_id = cwin->id,
-        .pid = pid,
-        .app = app,
-        .x = x,
-        .y = y};
+    if (app == 2)
+    {
+        awin->note_buf = (char *)kmalloc(NOTEPAD_RAM_CAP);
+        if (awin->note_buf)
+        {
+            awin->note_buf[0] = '\0';
+            awin->note_cap = NOTEPAD_RAM_CAP;
+        }
+    }
+
+    draw_window_surface(cwin, awin);
 
     compositor_render_region(x, y, WINDOW_W, WINDOW_H);
 }
@@ -418,6 +573,81 @@ static int find_window_at(int x, int y)
     return -1;
 }
 
+static bool str_eq_local(const char *a, const char *b)
+{
+    while (*a && *b) {
+        if (*a != *b) return false;
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+static void str_set_local(char *dst, int cap, const char *src)
+{
+    int i = 0;
+    while (i < cap - 1 && src[i] != '\0') {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static pid_t run_hello_elf_module(void)
+{
+    if (!module_request.response || module_request.response->module_count == 0) {
+        serial_write("[ELF64] No Limine modules loaded\n");
+        return PID_INVALID;
+    }
+
+    struct limine_file *mod = module_request.response->modules[0];
+    if (!mod || !mod->address || mod->size == 0)
+        return PID_INVALID;
+
+    return elf64_spawn("hello.elf", mod->address, (size_t)mod->size);
+}
+
+static void terminal_exec_command(struct app_window *win)
+{
+    const char *cmd = win->text;
+
+    if (str_eq_local(cmd, "help")) {
+        str_set_local(win->term_out, sizeof(win->term_out), "ls, run, cpu, mem, clear");
+    } else if (str_eq_local(cmd, "clear")) {
+        win->term_out[0] = '\0';
+    } else if (str_eq_local(cmd, "ls")) {
+        if (module_request.response && module_request.response->module_count > 0)
+            str_set_local(win->term_out, sizeof(win->term_out), "hello.elf (Limine module)");
+        else
+            str_set_local(win->term_out, sizeof(win->term_out), "(no modules)");
+    } else if (str_eq_local(cmd, "run") || str_eq_local(cmd, "run hello.elf") || str_eq_local(cmd, "./hello.elf")) {
+        pid_t p = run_hello_elf_module();
+        if (p != PID_INVALID)
+            str_set_local(win->term_out, sizeof(win->term_out), "Spawned hello.elf in Ring 3!");
+        else
+            str_set_local(win->term_out, sizeof(win->term_out), "Failed to spawn hello.elf");
+    } else if (str_eq_local(cmd, "cpu")) {
+        uint32_t on = smp_online_count();
+        char msg[32] = "Online CPUs: 00";
+        msg[13] = (char)('0' + (on / 10) % 10);
+        msg[14] = (char)('0' + (on % 10));
+        str_set_local(win->term_out, sizeof(win->term_out), msg);
+    } else if (str_eq_local(cmd, "mem")) {
+        uint64_t free_mb = pmm_free_bytes() / (1024 * 1024);
+        char msg[32] = "Free RAM: 0000 MiB";
+        msg[10] = (char)('0' + (free_mb / 1000) % 10);
+        msg[11] = (char)('0' + (free_mb / 100) % 10);
+        msg[12] = (char)('0' + (free_mb / 10) % 10);
+        msg[13] = (char)('0' + (free_mb % 10));
+        str_set_local(win->term_out, sizeof(win->term_out), msg);
+    } else if (win->text_len > 0) {
+        str_set_local(win->term_out, sizeof(win->term_out), "Unknown command. Try 'help'");
+    }
+
+    win->text_len = 0;
+    win->text[0] = '\0';
+}
+
 static void handle_click(int x, int y)
 {
     if (inside(x, y, 8, 5, 92, 27))
@@ -442,14 +672,22 @@ static void handle_click(int x, int y)
                 app = 3;
             else if (inside(x, y, MENU_X, 116, MENU_W, 22))
                 app = 4;
-            else if (inside(x, y, MENU_X, 148, MENU_W, 22))
+            else if (inside(x, y, MENU_X, 139, MENU_W, 22))
+            {
+                menu_open = false;
+                compositor_render_region(MENU_X, MENU_Y, MENU_W, MENU_H);
+                compositor_render_region(8, 5, 92, 27);
+                run_hello_elf_module();
+                return;
+            }
+            else if (inside(x, y, MENU_X, 171, MENU_W, 22))
             {
                 menu_open = false;
                 compositor_render_region(MENU_X, MENU_Y, MENU_W, MENU_H);
                 compositor_render_region(8, 5, 92, 27);
                 system_shutdown();
             }
-            else if (inside(x, y, MENU_X, 171, MENU_W, 22))
+            else if (inside(x, y, MENU_X, 194, MENU_W, 22))
             {
                 menu_open = false;
                 compositor_render_region(MENU_X, MENU_Y, MENU_W, MENU_H);
@@ -545,6 +783,71 @@ static void finish_drag(void)
     drag_index = -1;
 }
 
+static void window_append_str(struct app_window *win, const char *str)
+{
+    char *buf = win->note_buf ? win->note_buf : win->text;
+    int cap = win->note_buf ? win->note_cap : (int)sizeof(win->text);
+
+    for (int i = 0; str[i] != '\0'; i++)
+    {
+        if (win->text_len < cap - 1)
+        {
+            buf[win->text_len++] = str[i];
+            buf[win->text_len] = '\0';
+        }
+    }
+}
+
+static void handle_key_down(const struct gui_event *event)
+{
+    if (window_count <= 0)
+        return;
+
+    struct app_window *win = &windows[window_count - 1];
+    if (win->app != 2 && win->app != 4)
+        return;
+
+    char *buf = win->note_buf ? win->note_buf : win->text;
+
+    if (event->keycode == USB_KEY_BACKSPACE)
+    {
+        while (win->text_len > 0)
+        {
+            uint8_t c = (uint8_t)buf[win->text_len - 1];
+            win->text_len--;
+            buf[win->text_len] = '\0';
+            if ((c & 0xC0u) != 0x80u)
+                break;
+        }
+    }
+    else if (event->keycode == USB_KEY_ENTER)
+    {
+        if (win->app == 2)
+        {
+            window_append_str(win, "\n");
+        }
+        else if (win->app == 4)
+        {
+            terminal_exec_command(win);
+        }
+    }
+    else if (event->keycode == USB_KEY_TAB)
+    {
+        window_append_str(win, "    ");
+    }
+    else if (event->utf8[0] != '\0')
+    {
+        window_append_str(win, event->utf8);
+    }
+
+    struct comp_window *cwin = compositor_get_window(win->comp_id);
+    if (cwin)
+    {
+        draw_window_surface(cwin, win);
+        compositor_render_region(win->x, win->y, WINDOW_W, WINDOW_H);
+    }
+}
+
 static void handle_gui_event(const struct gui_event *event)
 {
     switch (event->type)
@@ -562,6 +865,13 @@ static void handle_gui_event(const struct gui_event *event)
     case GUI_EVENT_MOUSE_BUTTON_UP:
         if (event->button == 1 && dragging)
             finish_drag();
+        break;
+
+    case GUI_EVENT_KEY_DOWN:
+        handle_key_down(event);
+        break;
+
+    case GUI_EVENT_KEY_UP:
         break;
     }
 }
@@ -616,6 +926,7 @@ void kernel_main(void)
     serial_write("[BOOT] Initializing interrupts\n");
 
     __asm__ volatile("cli" ::: "memory");
+    gdt_init_cpu(0);
     interrupts_init();
 
     struct pci_device xhci;
@@ -660,8 +971,11 @@ void kernel_main(void)
                         memmap_request.response,
                     hhdm_offset))
             {
+                vmm_init(hhdm_offset);
                 kheap_init();
             }
+
+            syscall_init_cpu(0);
 
             dma_ready = dma_init(
                 (struct limine_memmap_response *)
@@ -723,6 +1037,7 @@ void kernel_main(void)
                 {
 
                     usb_mouse_available = false;
+                    usb_kbd_count = 0;
 
                     for (uint8_t i = 0; i < usb_mouse_count; i++)
                     {
@@ -731,6 +1046,13 @@ void kernel_main(void)
                                 usb_speeds[i]))
                         {
                             usb_mouse_available = true;
+                        }
+                        else if (usb_hid_keyboard_init(
+                                     usb_slot_ids[i],
+                                     usb_speeds[i]))
+                        {
+                            if (usb_kbd_count < USB_MOUSE_LIMIT)
+                                usb_kbd_slots[usb_kbd_count++] = usb_slot_ids[i];
                         }
                     }
                 }
@@ -806,7 +1128,7 @@ void kernel_main(void)
             update_clock();
         }
 
-        if (!mouse_available)
+        if (!mouse_available && usb_kbd_count == 0)
         {
             __asm__ volatile("sti\n\t"
                              "hlt"
@@ -816,40 +1138,73 @@ void kernel_main(void)
             continue;
         }
 
+        bool got_kbd_event = false;
+        for (uint8_t i = 0; i < usb_kbd_count; i++)
+        {
+            struct usb_key_event kev;
+            while (usb_hid_keyboard_poll_event(usb_kbd_slots[i], &kev))
+            {
+                struct gui_event gev = {
+                    .type = kev.pressed ? GUI_EVENT_KEY_DOWN : GUI_EVENT_KEY_UP,
+                    .x = cursor_x,
+                    .y = cursor_y,
+                    .button = 0,
+                    .keycode = kev.keycode,
+                    .modifiers = kev.modifiers,
+                    .codepoint = kev.codepoint,
+                    .utf8 = {0}
+                };
+                for (int k = 0; k < 5; k++)
+                    gev.utf8[k] = kev.utf8[k];
+
+                gui_event_push(gev);
+                got_kbd_event = true;
+            }
+        }
+
+        if (got_kbd_event)
+            gui_events_dispatch();
+
         int dx = 0;
         int dy = 0;
         uint8_t buttons = 0;
         bool got_packet = false;
 
-        for (uint8_t i = 0; i < usb_mouse_count; i++)
+        if (mouse_available)
         {
-            int device_dx = 0;
-            int device_dy = 0;
-            uint8_t device_buttons = mouse_buttons[i];
-
-            if (usb_hid_mouse_read_packet(
-                    usb_slot_ids[i],
-                    &device_dx,
-                    &device_dy,
-                    &device_buttons))
+            for (uint8_t i = 0; i < usb_mouse_count; i++)
             {
-                dx += device_dx;
-                dy += device_dy;
-                mouse_buttons[i] = device_buttons;
-                got_packet = true;
-            }
+                int device_dx = 0;
+                int device_dy = 0;
+                uint8_t device_buttons = mouse_buttons[i];
 
-            buttons |= mouse_buttons[i];
+                if (usb_hid_mouse_read_packet(
+                        usb_slot_ids[i],
+                        &device_dx,
+                        &device_dy,
+                        &device_buttons))
+                {
+                    dx += device_dx;
+                    dy += device_dy;
+                    mouse_buttons[i] = device_buttons;
+                    got_packet = true;
+                }
+
+                buttons |= mouse_buttons[i];
+            }
         }
 
         if (!got_packet)
         {
-            scheduler_yield();
-            __asm__ volatile("sti\n\t"
-                             "hlt"
-                             :
-                             :
-                             : "memory");
+            if (!got_kbd_event)
+            {
+                scheduler_yield();
+                __asm__ volatile("sti\n\t"
+                                 "hlt"
+                                 :
+                                 :
+                                 : "memory");
+            }
             continue;
         }
 

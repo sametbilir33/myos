@@ -1,5 +1,6 @@
 #include <core/process.h>
 #include <graphics/graphics.h>
+#include <arch/x86_64/interrupts.h>
 #include <runtime/serial.h>
 
 static struct process processes[PROCESS_MAX_COUNT];
@@ -82,10 +83,25 @@ void process_system_init(void)
 {
     for (size_t i = 0; i < PROCESS_MAX_COUNT; i++) {
         processes[i].pid = PID_INVALID;
+        processes[i].ppid = PID_INVALID;
         processes[i].name[0] = '\0';
         processes[i].state = PROC_UNUSED;
         processes[i].exit_code = 0;
         processes[i].critical = false;
+        processes[i].uid = 0;
+        processes[i].gid = 0;
+        processes[i].euid = 0;
+        processes[i].egid = 0;
+        processes[i].umask = 0022u;
+        processes[i].nice = 0;
+        processes[i].pending_signals = 0;
+        processes[i].pml4_phys = 0;
+        processes[i].brk_base = 0;
+        processes[i].brk_current = 0;
+        processes[i].mmap_next = 0x0000600000000000ULL;
+        processes[i].start_ticks = 0;
+        processes[i].cwd[0] = '/';
+        processes[i].cwd[1] = '\0';
     }
 
     current_pid = PID_KERNEL;
@@ -115,10 +131,25 @@ pid_t process_create_with_pid(pid_t desired_pid, const char *name, bool critical
         return PID_INVALID;
 
     slot->pid = desired_pid;
+    slot->ppid = current_pid;
     copy_name(slot->name, name);
     slot->state = PROC_READY;
     slot->exit_code = 0;
     slot->critical = critical;
+    slot->uid = 0;
+    slot->gid = 0;
+    slot->euid = 0;
+    slot->egid = 0;
+    slot->umask = 0022u;
+    slot->nice = 0;
+    slot->pending_signals = 0;
+    slot->pml4_phys = 0;
+    slot->brk_base = 0;
+    slot->brk_current = 0;
+    slot->mmap_next = 0x0000600000000000ULL;
+    slot->start_ticks = interrupts_ticks();
+    slot->cwd[0] = '/';
+    slot->cwd[1] = '\0';
 
     serial_write("[PROC] Created process '");
     serial_write(slot->name);

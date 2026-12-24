@@ -58,6 +58,23 @@ add_custom_target(kernel DEPENDS "${KERNEL_ELF}")
 
 set(ISO_ROOT "${CMAKE_BINARY_DIR}/iso_root")
 set(ISO_FILE "${CMAKE_BINARY_DIR}/myos.iso")
+set(USER_HELLO_ELF "${CMAKE_BINARY_DIR}/hello.elf")
+
+add_custom_command(
+    OUTPUT "${USER_HELLO_ELF}"
+    COMMAND make -C "${CMAKE_SOURCE_DIR}/scripts/sdk"
+        CC="${CMAKE_C_COMPILER}"
+        OUT_DIR="${CMAKE_BINARY_DIR}"
+    DEPENDS
+        "${CMAKE_SOURCE_DIR}/scripts/sdk/Makefile"
+        "${CMAKE_SOURCE_DIR}/scripts/sdk/myos_sdk.h"
+        "${CMAKE_SOURCE_DIR}/scripts/sdk/crt0.c"
+        "${CMAKE_SOURCE_DIR}/scripts/sdk/hello.c"
+        "${CMAKE_SOURCE_DIR}/scripts/sdk/user.ld"
+    VERBATIM
+)
+
+add_custom_target(user_apps DEPENDS "${USER_HELLO_ELF}")
 
 add_custom_target(iso ALL
     COMMAND "${CMAKE_COMMAND}" -E rm -f "${ISO_FILE}"
@@ -70,6 +87,10 @@ add_custom_target(iso ALL
     COMMAND "${CMAKE_COMMAND}" -E copy
         "${KERNEL_ELF}"
         "${ISO_ROOT}/boot/kernel.elf"
+
+    COMMAND "${CMAKE_COMMAND}" -E copy
+        "${USER_HELLO_ELF}"
+        "${ISO_ROOT}/boot/hello.elf"
 
     COMMAND "${CMAKE_COMMAND}" -E copy
         "${LIMINE_CONFIG}"
@@ -106,6 +127,7 @@ add_custom_target(iso ALL
 
     DEPENDS
         kernel
+        user_apps
         "${LIMINE_CONFIG}"
         "${LIMINE_DIR}/BOOTX64.EFI"
         "${LIMINE_DIR}/limine-bios.sys"

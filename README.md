@@ -104,6 +104,7 @@ qemu-system-x86_64 \
   -serial stdio \
   -device qemu-xhci,id=xhci \
   -device usb-mouse,bus=xhci.0 \
+  -device usb-kbd,bus=xhci.0 \
   -cdrom build/myos.iso
 ```
 

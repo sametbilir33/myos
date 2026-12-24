@@ -1,6 +1,8 @@
 #include <arch/x86_64/smp.h>
+#include <arch/x86_64/gdt.h>
 #include <arch/x86_64/interrupts.h>
 #include <core/scheduler.h>
+#include <core/syscall.h>
 #include <core/spinlock.h>
 #include <runtime/serial.h>
 
@@ -89,10 +91,12 @@ static void ap_entry(struct limine_mp_info *info)
 {
     __asm__ volatile("cli" ::: "memory");
 
+    struct cpu_info *cpu = find_cpu_by_lapic(info->lapic_id);
+    gdt_init_cpu(cpu->cpu_index);
     interrupts_load_idt();
     lapic_enable();
+    syscall_init_cpu(cpu->cpu_index);
 
-    struct cpu_info *cpu = find_cpu_by_lapic(info->lapic_id);
     cpu->current_task_id = -1;
     __atomic_store_n(&cpu->online, true, __ATOMIC_RELEASE);
     __atomic_add_fetch(&online_cpus, 1, __ATOMIC_ACQ_REL);

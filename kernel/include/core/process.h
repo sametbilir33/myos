@@ -24,10 +24,26 @@ enum process_state {
 
 struct process {
     pid_t pid;
+    pid_t ppid;
     char name[PROCESS_NAME_MAX];
     enum process_state state;
     int exit_code;
     bool critical;
+
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t euid;
+    uint32_t egid;
+    uint32_t umask;
+    int64_t nice;
+    uint32_t pending_signals;
+
+    uint64_t pml4_phys;
+    uint64_t brk_base;
+    uint64_t brk_current;
+    uint64_t mmap_next;
+    uint64_t start_ticks;
+    char cwd[128];
 };
 
 typedef void (*process_cleanup_hook_t)(pid_t pid);

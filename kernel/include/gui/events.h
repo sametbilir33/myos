@@ -2,11 +2,14 @@
 #define MYOS_GUI_EVENTS_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 enum gui_event_type {
     GUI_EVENT_MOUSE_MOVE,
     GUI_EVENT_MOUSE_BUTTON_DOWN,
-    GUI_EVENT_MOUSE_BUTTON_UP
+    GUI_EVENT_MOUSE_BUTTON_UP,
+    GUI_EVENT_KEY_DOWN,
+    GUI_EVENT_KEY_UP
 };
 
 struct gui_event {
@@ -14,6 +17,10 @@ struct gui_event {
     int x;
     int y;
     int button;
+    uint8_t keycode;
+    uint8_t modifiers;
+    uint32_t codepoint;
+    char utf8[5];
 };
 
 typedef void (*gui_event_handler)(const struct gui_event *event);
