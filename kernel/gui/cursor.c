@@ -67,3 +67,33 @@ void cursor_draw_at(int x, int y)
         }
     }
 }
+
+void cursor_draw_overlay(int x, int y)
+{
+    uint32_t shadow = graphics_rgb(0, 0, 0);
+    uint32_t outline = graphics_rgb(5, 10, 18);
+    uint32_t fill = graphics_rgb(250, 252, 255);
+
+    /* Subtle drop shadow offset by (+1, +1). */
+    for (int py = 0; py < CURSOR_H; py++) {
+        for (int px = 0; px < CURSOR_W; px++) {
+            if (cursor_bit(px, py))
+                graphics_set_pixel_alpha(x + px + 1, y + py + 1, shadow, 90);
+        }
+    }
+
+    for (int py = 0; py < CURSOR_H; py++) {
+        for (int px = 0; px < CURSOR_W; px++) {
+            if (!cursor_bit(px, py))
+                continue;
+
+            bool edge =
+                !cursor_bit(px - 1, py) ||
+                !cursor_bit(px + 1, py) ||
+                !cursor_bit(px, py - 1) ||
+                !cursor_bit(px, py + 1);
+
+            graphics_set_pixel(x + px, y + py, edge ? outline : fill);
+        }
+    }
+}

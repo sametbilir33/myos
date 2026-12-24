@@ -31,6 +31,7 @@ void compositor_terminate(int exit_code);
 
 void compositor_set_background_hook(compositor_draw_hook_t fn);
 void compositor_set_overlay_hook(compositor_draw_hook_t fn);
+void compositor_set_cursor_hook(compositor_draw_hook_t fn);
 
 struct comp_window *compositor_create_window(
     pid_t owner_pid,
@@ -41,7 +42,9 @@ struct comp_window *compositor_create_window(
     const char *title
 );
 struct comp_window *compositor_get_window(uint32_t id);
+struct comp_window *compositor_window_at(int x, int y);
 void compositor_destroy_window(uint32_t id);
+void compositor_destroy_windows_by_pid(pid_t pid);
 void compositor_move_window(uint32_t id, int x, int y);
 void compositor_raise_window(uint32_t id);
 

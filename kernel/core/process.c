@@ -6,6 +6,7 @@ static struct process processes[PROCESS_MAX_COUNT];
 static pid_t current_pid = PID_KERNEL;
 static pid_t next_auto_pid = PID_COMPOSITOR + 1; /* PID 0 = kernel, PID 1 = compositor */
 static bool process_initialized;
+static process_cleanup_hook_t cleanup_hook;
 
 static void copy_name(char dst[PROCESS_NAME_MAX], const char *src)
 {
@@ -94,6 +95,11 @@ void process_system_init(void)
     /* Register PID 0 as kernel. */
     process_create_with_pid(PID_KERNEL, "kernel", true);
     serial_write("[PROC] Process subsystem initialized (PID 0: kernel)\n");
+}
+
+void process_set_cleanup_hook(process_cleanup_hook_t hook)
+{
+    cleanup_hook = hook;
 }
 
 pid_t process_create_with_pid(pid_t desired_pid, const char *name, bool critical)
@@ -194,6 +200,9 @@ void process_exit(pid_t pid, int exit_code)
         else
             process_panic("Critical process exited!", pid, exit_code);
     }
+
+    if (cleanup_hook)
+        cleanup_hook(pid);
 }
 
 void process_kill(pid_t pid, int reason)
@@ -217,4 +226,7 @@ void process_kill(pid_t pid, int reason)
         else
             process_panic("Critical process was killed!", pid, reason);
     }
+
+    if (cleanup_hook)
+        cleanup_hook(pid);
 }

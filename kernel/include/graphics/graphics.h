@@ -89,4 +89,8 @@ void graphics_blit_surface_alpha(int dst_x, int dst_y, const struct gfx_surface 
 /* --- Text --- */
 void graphics_draw_text(int x, int y, const char *text, uint32_t color, int scale);
 
+/* --- Offscreen surface drawing (for compositor windows) --- */
+void graphics_surface_fill_rect(struct gfx_surface *surf, int x, int y, int width, int height, uint32_t color);
+void graphics_surface_draw_text(struct gfx_surface *surf, int x, int y, const char *text, uint32_t color, int scale);
+
 #endif

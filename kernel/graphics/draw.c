@@ -1,4 +1,5 @@
 #include <graphics/graphics.h>
+#include <graphics/font8x16.h>
 
 static inline int gfx_abs(int v)
 {
@@ -321,5 +322,95 @@ void graphics_blit_surface_alpha(int dst_x, int dst_y, const struct gfx_surface 
         for (int sx = 0; sx < width; sx++) {
             graphics_set_pixel_alpha(dst_x + sx, dst_y + sy, srow[sx], alpha);
         }
+    }
+}
+
+void graphics_surface_fill_rect(struct gfx_surface *surf, int x, int y, int width, int height, uint32_t color)
+{
+    if (!surf || !surf->pixels || surf->stride == 0 || width <= 0 || height <= 0)
+        return;
+
+    int x1 = x < 0 ? 0 : x;
+    int y1 = y < 0 ? 0 : y;
+    int x2 = x + width;
+    int y2 = y + height;
+
+    if (x2 < x1 || y2 < y1)
+        return;
+    if (x2 > (int)surf->width)
+        x2 = (int)surf->width;
+    if (y2 > (int)surf->height)
+        y2 = (int)surf->height;
+
+    if (x1 >= x2 || y1 >= y2)
+        return;
+
+    for (int py = y1; py < y2; py++) {
+        uint32_t *row = surf->pixels + (uint64_t)py * surf->stride;
+        for (int px = x1; px < x2; px++)
+            row[px] = color;
+    }
+}
+
+static uint32_t surface_utf8_next(const char **text)
+{
+    const uint8_t *s = (const uint8_t *)*text;
+
+    if (s[0] < 0x80) {
+        *text += 1;
+        return s[0];
+    }
+
+    if ((s[0] & 0xE0) == 0xC0 && (s[1] & 0xC0) == 0x80) {
+        uint32_t cp = ((uint32_t)(s[0] & 0x1F) << 6) | (uint32_t)(s[1] & 0x3F);
+        *text += 2;
+        return cp;
+    }
+
+    if ((s[0] & 0xF0) == 0xE0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80) {
+        uint32_t cp = ((uint32_t)(s[0] & 0x0F) << 12) | ((uint32_t)(s[1] & 0x3F) << 6) | (uint32_t)(s[2] & 0x3F);
+        *text += 3;
+        return cp;
+    }
+
+    if ((s[0] & 0xF8) == 0xF0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80 && (s[3] & 0xC0) == 0x80) {
+        uint32_t cp = ((uint32_t)(s[0] & 0x07) << 18) | ((uint32_t)(s[1] & 0x3F) << 12) | ((uint32_t)(s[2] & 0x3F) << 6) | (uint32_t)(s[3] & 0x3F);
+        *text += 4;
+        return cp;
+    }
+
+    *text += 1;
+    return '?';
+}
+
+void graphics_surface_draw_text(struct gfx_surface *surf, int x, int y, const char *text, uint32_t color, int scale)
+{
+    if (!surf || !surf->pixels || !text || scale < 1)
+        return;
+
+    int start_x = x;
+
+    while (*text) {
+        uint32_t cp = surface_utf8_next(&text);
+        const uint8_t *rows = font8x16_get(cp);
+
+        if (!rows)
+            rows = font8x16_get('?');
+
+        if (rows) {
+            for (int row = 0; row < 16; row++) {
+                uint8_t bits = rows[row];
+
+                for (int col = 0; col < 8; col++) {
+                    if (bits & (0x80u >> col))
+                        graphics_surface_fill_rect(surf, x + col * scale, y + row * scale, scale, scale, color);
+                }
+            }
+        }
+
+        x += 8 * scale;
+
+        if (x - start_x > (int)surf->width)
+            break;
     }
 }

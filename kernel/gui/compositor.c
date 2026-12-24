@@ -10,6 +10,7 @@ static bool compositor_started;
 
 static compositor_draw_hook_t background_hook;
 static compositor_draw_hook_t overlay_hook;
+static compositor_draw_hook_t cursor_hook;
 
 static void copy_title(char dst[COMP_TITLE_MAX], const char *src)
 {
@@ -58,6 +59,8 @@ bool compositor_init(void)
     next_window_id = 1;
     compositor_started = true;
 
+    process_set_cleanup_hook(compositor_destroy_windows_by_pid);
+
     serial_write("[COMP] Window compositor initialized as PID 1 [CRITICAL]\n");
     return true;
 }
@@ -88,6 +91,11 @@ void compositor_set_overlay_hook(compositor_draw_hook_t fn)
     overlay_hook = fn;
 }
 
+void compositor_set_cursor_hook(compositor_draw_hook_t fn)
+{
+    cursor_hook = fn;
+}
+
 struct comp_window *compositor_get_window(uint32_t id)
 {
     if (id == 0)
@@ -96,6 +104,21 @@ struct comp_window *compositor_get_window(uint32_t id)
     for (size_t i = 0; i < COMP_MAX_WINDOWS; i++) {
         if (comp_windows[i].active && comp_windows[i].id == id)
             return &comp_windows[i];
+    }
+    return NULL;
+}
+
+struct comp_window *compositor_window_at(int x, int y)
+{
+    for (size_t i = z_count; i > 0; i--) {
+        struct comp_window *win = compositor_get_window(z_order[i - 1]);
+        if (!win || !win->visible)
+            continue;
+
+        if (x >= win->x && x < win->x + win->width &&
+            y >= win->y && y < win->y + win->height) {
+            return win;
+        }
     }
     return NULL;
 }
@@ -183,6 +206,18 @@ void compositor_destroy_window(uint32_t id)
     compositor_render_region(rx, ry, rw, rh);
 }
 
+void compositor_destroy_windows_by_pid(pid_t pid)
+{
+    if (!compositor_started || !process_is_alive(PID_COMPOSITOR) || pid < 0)
+        return;
+
+    for (size_t i = 0; i < COMP_MAX_WINDOWS; i++) {
+        if (comp_windows[i].active && comp_windows[i].owner_pid == pid) {
+            compositor_destroy_window(comp_windows[i].id);
+        }
+    }
+}
+
 void compositor_move_window(uint32_t id, int x, int y)
 {
     compositor_assert_alive();
@@ -239,6 +274,9 @@ void compositor_render_all(void)
     if (overlay_hook)
         overlay_hook();
 
+    if (cursor_hook)
+        cursor_hook();
+
     graphics_present();
 }
 
@@ -269,6 +307,9 @@ void compositor_render_region(int x, int y, int width, int height)
 
     if (overlay_hook)
         overlay_hook();
+
+    if (cursor_hook)
+        cursor_hook();
 
     graphics_reset_clip();
     graphics_present();

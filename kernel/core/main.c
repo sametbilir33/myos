@@ -55,6 +55,8 @@ static const uint32_t COLOR_BORDER = 0x00445B78;
 
 struct app_window
 {
+    uint32_t comp_id;
+    pid_t pid;
     int app;
     int x;
     int y;
@@ -77,10 +79,6 @@ static bool dragging;
 static int drag_index = -1;
 static int drag_start_x, drag_start_y;
 static int drag_original_x, drag_original_y;
-static int drag_preview_x, drag_preview_y;
-
-static bool clip_active;
-static int clip_x, clip_y, clip_w, clip_h;
 
 static inline void outb(uint16_t port, uint8_t value)
 {
@@ -171,56 +169,12 @@ static bool inside(int px, int py, int x, int y, int w, int h)
 
 static void fill_rect(int x, int y, int w, int h, uint32_t color)
 {
-    if (w <= 0 || h <= 0)
-        return;
-
-    if (clip_active)
-    {
-        int x2 = x + w;
-        int y2 = y + h;
-        int cx2 = clip_x + clip_w;
-        int cy2 = clip_y + clip_h;
-
-        if (x < clip_x)
-            x = clip_x;
-        if (y < clip_y)
-            y = clip_y;
-        if (x2 > cx2)
-            x2 = cx2;
-        if (y2 > cy2)
-            y2 = cy2;
-
-        if (x2 <= x || y2 <= y)
-            return;
-
-        w = x2 - x;
-        h = y2 - y;
-    }
-
-    framebuffer_draw_rect(x, y, w, h, color);
-}
-
-static int text_length(const char *s)
-{
-    int n = 0;
-    while (s[n])
-        n++;
-    return n;
+    graphics_fill_rect(x, y, w, h, color);
 }
 
 static void draw_text(int x, int y, const char *text, uint32_t color, int scale)
 {
-    if (clip_active)
-    {
-        int w = text_length(text) * 10 * scale;
-        int h = 16 * scale;
-
-        if (x + w <= clip_x || x >= clip_x + clip_w ||
-            y + h <= clip_y || y >= clip_y + clip_h)
-            return;
-    }
-
-    framebuffer_draw_text(x, y, text, color, scale);
+    graphics_draw_text(x, y, text, color, scale);
 }
 
 static const char *app_title(int app)
@@ -285,103 +239,60 @@ static void draw_menu(void)
     draw_menu_item(171, "Reboot");
 }
 
-static void draw_window(const struct app_window *win)
+static void draw_overlay(void)
 {
-    int x = win->x, y = win->y, w = WINDOW_W, h = WINDOW_H;
-
-    if (clip_active)
-    {
-        if (x + w <= clip_x || x >= clip_x + clip_w ||
-            y + h <= clip_y || y >= clip_y + clip_h)
-            return;
-    }
-
-    fill_rect(x, y, w, h, COLOR_PANEL_DARK);
-    fill_rect(x, y, w, 30, COLOR_BAR);
-    fill_rect(x, y, w, 2, COLOR_ACCENT);
-    fill_rect(x, y + h - 1, w, 1, COLOR_BORDER);
-    fill_rect(x, y, 1, h, COLOR_BORDER);
-    fill_rect(x + w - 1, y, 1, h, COLOR_BORDER);
-    draw_text(x + 12, y + 9, app_title(win->app), COLOR_TEXT, 1);
-    fill_rect(x + w - 28, y + 4, 22, 22, RGB(130, 45, 55));
-    draw_text(x + w - 21, y + 11, "X", COLOR_TEXT, 1);
-
-    switch (win->app)
-    {
-    case 1:
-        draw_text(x + 18, y + 55, "MyOS", COLOR_ACCENT, 2);
-        draw_text(x + 18, y + 92, "64-bit experimental desktop", COLOR_TEXT, 1);
-        draw_text(x + 18, y + 116, "Built from scratch in C.", COLOR_MUTED, 1);
-        draw_text(x + 18, y + 174, "Version 0.1", COLOR_MUTED, 1);
-        break;
-    case 2:
-        draw_text(x + 18, y + 48, "Notepad is not implemented yet.", COLOR_MUTED, 1);
-        draw_text(x + 18, y + 72, "Text editing will come later.", COLOR_MUTED, 1);
-        break;
-    case 3:
-        draw_text(x + 18, y + 48, "File Manager", COLOR_TEXT, 1);
-        draw_text(x + 18, y + 72, "Filesystem support is not ready.", COLOR_MUTED, 1);
-        break;
-    case 4:
-        fill_rect(x + 12, y + 43, w - 24, h - 55, RGB(5, 12, 20));
-        draw_text(x + 22, y + 54, "MyOS terminal", COLOR_ACCENT, 1);
-        draw_text(x + 22, y + 78, "Shell not implemented.", COLOR_TEXT, 1);
-        draw_text(x + 22, y + 102, "> _", COLOR_TEXT, 1);
-        break;
-    }
-}
-
-static void redraw_region(int x, int y, int width, int height)
-{
-    int sw = (int)framebuffer_width();
-    int sh = (int)framebuffer_height();
-    int x2 = x + width;
-    int y2 = y + height;
-
-    if (x < 0)
-        x = 0;
-    if (y < 0)
-        y = 0;
-    if (x2 > sw)
-        x2 = sw;
-    if (y2 > sh)
-        y2 = sh;
-
-    if (x2 <= x || y2 <= y)
-        return;
-
-    width = x2 - x;
-    height = y2 - y;
-
-    clip_active = true;
-    clip_x = x;
-    clip_y = y;
-    clip_w = width;
-    clip_h = height;
-
-    framebuffer_reset_clip();
-    framebuffer_set_clip(x, y, width, height);
-
-    draw_desktop_background();
     draw_status_bar();
-
-    for (int i = 0; i < window_count; i++)
-        draw_window(&windows[i]);
-
     if (menu_open)
         draw_menu();
-
-    framebuffer_reset_clip();
-    clip_active = false;
 }
 
-static void draw_drag_outline(int x, int y)
+static void draw_cursor_layer(void)
 {
-    uint32_t color = RGB(240, 248, 255);
-    fill_rect(x, y, WINDOW_W, 2, color);
-    fill_rect(x, y + WINDOW_H - 2, WINDOW_W, 2, color);
-    fill_rect(x, y, 2, WINDOW_H, color);
-    fill_rect(x + WINDOW_W - 2, y, 2, WINDOW_H, color);
+    cursor_draw_overlay(cursor_x, cursor_y);
+}
+
+static void draw_window_surface(struct comp_window *cwin, int app)
+{
+    if (!cwin || !cwin->surface.pixels)
+        return;
+
+    struct gfx_surface *s = &cwin->surface;
+    int w = cwin->width;
+    int h = cwin->height;
+
+    graphics_surface_fill_rect(s, 0, 0, w, h, COLOR_PANEL_DARK);
+    graphics_surface_fill_rect(s, 0, 0, w, 30, COLOR_BAR);
+    graphics_surface_fill_rect(s, 0, 0, w, 2, COLOR_ACCENT);
+    graphics_surface_fill_rect(s, 0, h - 1, w, 1, COLOR_BORDER);
+    graphics_surface_fill_rect(s, 0, 0, 1, h, COLOR_BORDER);
+    graphics_surface_fill_rect(s, w - 1, 0, 1, h, COLOR_BORDER);
+    graphics_surface_draw_text(s, 12, 9, app_title(app), COLOR_TEXT, 1);
+    graphics_surface_fill_rect(s, w - 28, 4, 22, 22, RGB(130, 45, 55));
+    graphics_surface_draw_text(s, w - 21, 11, "X", COLOR_TEXT, 1);
+
+    switch (app)
+    {
+    case 1:
+        graphics_surface_draw_text(s, 18, 55, "MyOS", COLOR_ACCENT, 2);
+        graphics_surface_draw_text(s, 18, 92, "64-bit experimental desktop", COLOR_TEXT, 1);
+        graphics_surface_draw_text(s, 18, 116, "Built from scratch in C.", COLOR_MUTED, 1);
+        graphics_surface_draw_text(s, 18, 174, "Version 0.1", COLOR_MUTED, 1);
+        break;
+    case 2:
+        graphics_surface_draw_text(s, 18, 48, "Notepad is not implemented yet.", COLOR_MUTED, 1);
+        graphics_surface_draw_text(s, 18, 72, "Text editing will come later.", COLOR_MUTED, 1);
+        break;
+    case 3:
+        graphics_surface_draw_text(s, 18, 48, "File Manager", COLOR_TEXT, 1);
+        graphics_surface_draw_text(s, 18, 72, "Filesystem support is not ready.", COLOR_MUTED, 1);
+        break;
+    case 4:
+        graphics_surface_fill_rect(s, 12, 43, w - 24, h - 55, RGB(5, 12, 20));
+        graphics_surface_draw_text(s, 22, 54, "MyOS terminal", COLOR_ACCENT, 1);
+        graphics_surface_draw_text(s, 22, 78, "Shell not implemented.", COLOR_TEXT, 1);
+        graphics_surface_draw_text(s, 22, 102, "> _", COLOR_TEXT, 1);
+        break;
+    }
 }
 
 static void bring_to_front(int index)
@@ -432,8 +343,32 @@ static void open_app(int app)
     if (y > max_y)
         y = max_y;
 
-    windows[window_count++] = (struct app_window){.app = app, .x = x, .y = y};
-    redraw_region(x, y, WINDOW_W, WINDOW_H);
+    pid_t pid = process_create(app_title(app), false);
+    if (pid == PID_INVALID)
+    {
+        serial_write("[GUI] Failed to create process for app\n");
+        return;
+    }
+
+    struct comp_window *cwin = compositor_create_window(
+        pid, x, y, WINDOW_W, WINDOW_H, app_title(app));
+    if (!cwin)
+    {
+        process_kill(pid, -1);
+        serial_write("[GUI] Failed to create compositor window\n");
+        return;
+    }
+
+    draw_window_surface(cwin, app);
+
+    windows[window_count++] = (struct app_window){
+        .comp_id = cwin->id,
+        .pid = pid,
+        .app = app,
+        .x = x,
+        .y = y};
+
+    compositor_render_region(x, y, WINDOW_W, WINDOW_H);
 }
 
 static void system_shutdown(void)
@@ -478,8 +413,8 @@ static void handle_click(int x, int y)
     if (inside(x, y, 8, 5, 92, 27))
     {
         menu_open = !menu_open;
-        redraw_region(MENU_X, MENU_Y, MENU_W, MENU_H);
-        redraw_region(8, 5, 92, 27);
+        compositor_render_region(MENU_X, MENU_Y, MENU_W, MENU_H);
+        compositor_render_region(8, 5, 92, 27);
         return;
     }
 
@@ -500,21 +435,21 @@ static void handle_click(int x, int y)
             else if (inside(x, y, MENU_X, 148, MENU_W, 22))
             {
                 menu_open = false;
-                redraw_region(MENU_X, MENU_Y, MENU_W, MENU_H);
-                redraw_region(8, 5, 92, 27);
+                compositor_render_region(MENU_X, MENU_Y, MENU_W, MENU_H);
+                compositor_render_region(8, 5, 92, 27);
                 system_shutdown();
             }
             else if (inside(x, y, MENU_X, 171, MENU_W, 22))
             {
                 menu_open = false;
-                redraw_region(MENU_X, MENU_Y, MENU_W, MENU_H);
-                redraw_region(8, 5, 92, 27);
+                compositor_render_region(MENU_X, MENU_Y, MENU_W, MENU_H);
+                compositor_render_region(8, 5, 92, 27);
                 system_reboot();
             }
 
             menu_open = false;
-            redraw_region(MENU_X, MENU_Y, MENU_W, MENU_H);
-            redraw_region(8, 5, 92, 27);
+            compositor_render_region(MENU_X, MENU_Y, MENU_W, MENU_H);
+            compositor_render_region(8, 5, 92, 27);
 
             if (app)
                 open_app(app);
@@ -523,8 +458,8 @@ static void handle_click(int x, int y)
         }
 
         menu_open = false;
-        redraw_region(MENU_X, MENU_Y, MENU_W, MENU_H);
-        redraw_region(8, 5, 92, 27);
+        compositor_render_region(MENU_X, MENU_Y, MENU_W, MENU_H);
+        compositor_render_region(8, 5, 92, 27);
     }
 
     int index = find_window_at(x, y);
@@ -537,16 +472,18 @@ static void handle_click(int x, int y)
 
     if (inside(x, y, old_x + WINDOW_W - 28, old_y + 4, 22, 22))
     {
+        pid_t target_pid = windows[index].pid;
         remove_window(index);
-        redraw_region(old_x, old_y, WINDOW_W, WINDOW_H);
+        process_exit(target_pid, 0);
         return;
     }
 
     if (index != window_count - 1)
     {
         bring_to_front(index);
-        redraw_region(old_x, old_y, WINDOW_W, WINDOW_H);
         index = window_count - 1;
+        compositor_raise_window(windows[index].comp_id);
+        compositor_render_region(old_x, old_y, WINDOW_W, WINDOW_H);
     }
 
     if (inside(x, y, windows[index].x, windows[index].y, WINDOW_W, 30))
@@ -557,9 +494,6 @@ static void handle_click(int x, int y)
         drag_start_y = y;
         drag_original_x = windows[index].x;
         drag_original_y = windows[index].y;
-        drag_preview_x = drag_original_x;
-        drag_preview_y = drag_original_y;
-        draw_drag_outline(drag_preview_x, drag_preview_y);
     }
 }
 
@@ -567,8 +501,6 @@ static void update_drag(int mouse_x, int mouse_y)
 {
     if (!dragging || drag_index < 0 || drag_index >= window_count)
         return;
-
-    redraw_region(drag_preview_x - 2, drag_preview_y - 2, WINDOW_W + 4, WINDOW_H + 4);
 
     int new_x = drag_original_x + mouse_x - drag_start_x;
     int new_y = drag_original_y + mouse_y - drag_start_y;
@@ -589,33 +521,18 @@ static void update_drag(int mouse_x, int mouse_y)
     if (new_y > max_y)
         new_y = max_y;
 
-    drag_preview_x = new_x;
-    drag_preview_y = new_y;
-    draw_drag_outline(drag_preview_x, drag_preview_y);
+    if (new_x != windows[drag_index].x || new_y != windows[drag_index].y)
+    {
+        windows[drag_index].x = new_x;
+        windows[drag_index].y = new_y;
+        compositor_move_window(windows[drag_index].comp_id, new_x, new_y);
+    }
 }
 
 static void finish_drag(void)
 {
-    if (!dragging || drag_index < 0 || drag_index >= window_count)
-    {
-        dragging = false;
-        drag_index = -1;
-        return;
-    }
-
-    int old_x = windows[drag_index].x;
-    int old_y = windows[drag_index].y;
-
-    redraw_region(drag_preview_x - 2, drag_preview_y - 2, WINDOW_W + 4, WINDOW_H + 4);
-
-    windows[drag_index].x = drag_preview_x;
-    windows[drag_index].y = drag_preview_y;
-
     dragging = false;
     drag_index = -1;
-
-    redraw_region(old_x, old_y, WINDOW_W, WINDOW_H);
-    redraw_region(drag_preview_x, drag_preview_y, WINDOW_W, WINDOW_H);
 }
 
 static void handle_gui_event(const struct gui_event *event)
@@ -652,10 +569,7 @@ static void update_clock(void)
     for (int i = 0; i < 9; i++)
         clock_text[i] = new_time[i];
 
-    redraw_region((int)framebuffer_width() - 80, 0, 80, SCREEN_BAR_HEIGHT);
-    redraw_region(cursor_x, cursor_y, CURSOR_W, CURSOR_H);
-    cursor_draw_at(cursor_x, cursor_y);
-    graphics_present();
+    compositor_render_region((int)framebuffer_width() - 80, 0, 80, SCREEN_BAR_HEIGHT);
 }
 
 static void stop_with_error(const char *message)
@@ -754,7 +668,8 @@ void kernel_main(void)
 
             compositor_init();
             compositor_set_background_hook(draw_desktop_background);
-            compositor_set_overlay_hook(draw_status_bar);
+            compositor_set_overlay_hook(draw_overlay);
+            compositor_set_cursor_hook(draw_cursor_layer);
             process_set_current(PID_COMPOSITOR);
 
             uint64_t test_phys = 0;
@@ -838,12 +753,6 @@ void kernel_main(void)
     framebuffer_console_stop();
 
     rtc_get_time(clock_text);
-    clip_active = false;
-
-    if (compositor_is_running())
-        compositor_render_all();
-    else
-        process_panic("Compositor (PID 1) not running at desktop start", PID_COMPOSITOR, -1);
 
     cursor_x = (int)framebuffer_width() / 2;
     cursor_y = (int)framebuffer_height() / 2;
@@ -854,8 +763,11 @@ void kernel_main(void)
     if (cursor_y > (int)framebuffer_height() - CURSOR_H)
         cursor_y = (int)framebuffer_height() - CURSOR_H;
 
-    cursor_draw_at(cursor_x, cursor_y);
-    graphics_present();
+    if (compositor_is_running())
+        compositor_render_all();
+    else
+        process_panic("Compositor (PID 1) not running at desktop start", PID_COMPOSITOR, -1);
+
     serial_write("[BOOT] Desktop ready\n");
 
     static uint8_t mouse_buttons[USB_MOUSE_LIMIT] = {0};
@@ -940,13 +852,17 @@ void kernel_main(void)
 
         if (moved || left_down || left_up)
         {
-            redraw_region(cursor_x, cursor_y, CURSOR_W, CURSOR_H);
+            int old_cx = cursor_x;
+            int old_cy = cursor_y;
 
             cursor_x = new_x;
             cursor_y = new_y;
 
             if (moved)
             {
+                compositor_render_region(old_cx, old_cy, CURSOR_W + 2, CURSOR_H + 2);
+                compositor_render_region(cursor_x, cursor_y, CURSOR_W + 2, CURSOR_H + 2);
+
                 gui_event_push((struct gui_event){
                     .type = GUI_EVENT_MOUSE_MOVE,
                     .x = cursor_x,
@@ -973,9 +889,6 @@ void kernel_main(void)
             }
 
             gui_events_dispatch();
-
-            cursor_draw_at(cursor_x, cursor_y);
-            graphics_present();
         }
 
         previous_buttons = buttons;

@@ -30,7 +30,10 @@ struct process {
     bool critical;
 };
 
+typedef void (*process_cleanup_hook_t)(pid_t pid);
+
 void process_system_init(void);
+void process_set_cleanup_hook(process_cleanup_hook_t hook);
 pid_t process_create_with_pid(pid_t desired_pid, const char *name, bool critical);
 pid_t process_create(const char *name, bool critical);
 struct process *process_get(pid_t pid);

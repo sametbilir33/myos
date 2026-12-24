@@ -80,8 +80,26 @@ static void copy_rect_to_frontbuffer(int x1, int y1, int x2, int y2)
     for (int py = y1; py < y2; py++) {
         const uint32_t *src = backbuffer + (uint64_t)py * backbuffer_stride + x1;
         volatile uint32_t *dst = fb_row_ptr(py) + x1;
+        int i = 0;
 
-        for (int i = 0; i < copy_w; i++)
+        /* Use 64-bit (2-pixel) writes when source and destination share 8-byte alignment. */
+        if (copy_w >= 2 && (((uintptr_t)src & 7u) == ((uintptr_t)dst & 7u))) {
+            if (((uintptr_t)dst & 7u) != 0) {
+                dst[0] = src[0];
+                i = 1;
+            }
+
+            const uint64_t *src64 = (const uint64_t *)(src + i);
+            volatile uint64_t *dst64 = (volatile uint64_t *)(dst + i);
+            int pairs = (copy_w - i) / 2;
+
+            for (int p = 0; p < pairs; p++)
+                dst64[p] = src64[p];
+
+            i += pairs * 2;
+        }
+
+        for (; i < copy_w; i++)
             dst[i] = src[i];
     }
 }
