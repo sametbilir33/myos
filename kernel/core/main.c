@@ -2,6 +2,8 @@
 #include <stdbool.h>
 #include <boot/limine.h>
 #include <graphics/graphics.h>
+#include <core/process.h>
+#include <gui/compositor.h>
 #include <runtime/serial.h>
 #include <gui/cursor.h>
 #include <gui/events.h>
@@ -685,6 +687,7 @@ void kernel_main(void)
     framebuffer_console_init();
 
     serial_write("[BOOT] MyOS kernel starting\n");
+    process_system_init();
     serial_write("[BOOT] Limine framebuffer initialized\n");
     serial_write("[BOOT] Initializing interrupts\n");
 
@@ -748,6 +751,11 @@ void kernel_main(void)
             {
                 serial_write("[WARN] Graphics engine running without backbuffer\n");
             }
+
+            compositor_init();
+            compositor_set_background_hook(draw_desktop_background);
+            compositor_set_overlay_hook(draw_status_bar);
+            process_set_current(PID_COMPOSITOR);
 
             uint64_t test_phys = 0;
             void *test_virt = dma_alloc(4096, &test_phys);
@@ -832,8 +840,10 @@ void kernel_main(void)
     rtc_get_time(clock_text);
     clip_active = false;
 
-    draw_desktop_background();
-    draw_status_bar();
+    if (compositor_is_running())
+        compositor_render_all();
+    else
+        process_panic("Compositor (PID 1) not running at desktop start", PID_COMPOSITOR, -1);
 
     cursor_x = (int)framebuffer_width() / 2;
     cursor_y = (int)framebuffer_height() / 2;
