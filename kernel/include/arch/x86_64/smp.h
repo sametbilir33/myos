@@ -18,6 +18,7 @@ struct cpu_info {
 };
 
 void smp_init(struct limine_mp_response *mp_resp, uint64_t hhdm_offset);
+void smp_lapic_eoi(void);
 uint32_t smp_cpu_count(void);
 uint32_t smp_online_count(void);
 uint32_t smp_current_cpu_index(void);

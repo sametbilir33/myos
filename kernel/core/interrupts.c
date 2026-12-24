@@ -65,6 +65,13 @@ static void idt_set_gate(uint8_t vector, uintptr_t address,
     entry->reserved = 0;
 }
 
+void interrupts_set_gate(uint8_t vector, uintptr_t address)
+{
+    uint16_t code_selector;
+    __asm__ volatile ("mov %%cs, %0" : "=r"(code_selector));
+    idt_set_gate(vector, address, code_selector);
+}
+
 __attribute__((interrupt))
 static void timer_irq_handler(struct interrupt_frame *frame)
 {
@@ -164,4 +171,10 @@ void interrupts_enable(void)
 uint64_t interrupts_ticks(void)
 {
     return timer_ticks;
+}
+
+void interrupts_pit_tick_eoi(void)
+{
+    timer_ticks++;
+    outb(PIC1_COMMAND, PIC_EOI);
 }

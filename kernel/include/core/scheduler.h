@@ -5,9 +5,10 @@
 #include <stdint.h>
 #include <core/process.h>
 
-#define SCHED_MAX_TASKS  64
-#define SCHED_STACK_SIZE 16384
-#define SCHED_ANY_CPU    0xFFFFFFFFu
+#define SCHED_MAX_TASKS       64
+#define SCHED_STACK_SIZE      16384
+#define SCHED_ANY_CPU         0xFFFFFFFFu
+#define SCHED_TIMESLICE_TICKS 5u
 
 enum task_state {
     TASK_UNUSED = 0,
@@ -32,6 +33,7 @@ struct sched_task {
     task_entry_t entry;
     void *arg;
     uint64_t ticks_ran;
+    uint64_t slice_ticks;
 };
 
 void scheduler_init(void);

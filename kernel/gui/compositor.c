@@ -1,5 +1,5 @@
 #include <gui/compositor.h>
-#include <memory/dma.h>
+#include <memory/kheap.h>
 #include <runtime/serial.h>
 
 static struct comp_window comp_windows[COMP_MAX_WINDOWS];
@@ -153,7 +153,7 @@ struct comp_window *compositor_create_window(
         return NULL;
 
     size_t bytes = (size_t)(pixel_count * sizeof(uint32_t));
-    uint32_t *pixels = (uint32_t *)dma_alloc(bytes, NULL);
+    uint32_t *pixels = (uint32_t *)kmalloc(bytes);
     if (!pixels) {
         serial_write("[COMP] Failed to allocate window surface\n");
         return NULL;
@@ -193,6 +193,14 @@ void compositor_destroy_window(uint32_t id)
     win->active = false;
     win->visible = false;
     win->id = 0;
+
+    if (win->surface.pixels) {
+        kfree(win->surface.pixels);
+        win->surface.pixels = NULL;
+    }
+    win->surface.width = 0;
+    win->surface.height = 0;
+    win->surface.stride = 0;
 
     for (size_t i = 0; i < z_count; i++) {
         if (z_order[i] == id) {

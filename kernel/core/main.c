@@ -12,6 +12,8 @@
 #include <arch/x86_64/interrupts.h>
 #include <drivers/pci.h>
 #include <drivers/xhci.h>
+#include <memory/pmm.h>
+#include <memory/kheap.h>
 #include <memory/dma.h>
 #include <drivers/usb_hid_mouse.h>
 
@@ -653,6 +655,14 @@ void kernel_main(void)
 
         if (memmap_request.response != NULL)
         {
+            if (pmm_init(
+                    (struct limine_memmap_response *)
+                        memmap_request.response,
+                    hhdm_offset))
+            {
+                kheap_init();
+            }
+
             dma_ready = dma_init(
                 (struct limine_memmap_response *)
                     memmap_request.response,

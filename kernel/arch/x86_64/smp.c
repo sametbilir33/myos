@@ -4,9 +4,14 @@
 #include <core/spinlock.h>
 #include <runtime/serial.h>
 
-#define IA32_APIC_BASE_MSR 0x1Bu
-#define LAPIC_SVR_OFFSET   0xF0u
-#define LAPIC_SVR_ENABLE   0x1FFu
+#define IA32_APIC_BASE_MSR     0x1Bu
+#define LAPIC_EOI_OFFSET       0xB0u
+#define LAPIC_SVR_OFFSET       0xF0u
+#define LAPIC_SVR_ENABLE       0x1FFu
+#define LAPIC_LVT_TIMER_OFFSET 0x320u
+#define LAPIC_TIMER_INIT_CNT   0x380u
+#define LAPIC_TIMER_DIV_CFG    0x3E0u
+#define LAPIC_TIMER_PERIODIC   (1u << 17)
 
 static struct cpu_info cpus[SMP_MAX_CPUS];
 static uint32_t total_cpus = 1;
@@ -49,6 +54,26 @@ static void lapic_enable(void)
     uint64_t phys = apic_base & 0xFFFFF000ULL;
     volatile uint32_t *lapic_svr = (volatile uint32_t *)(uintptr_t)(phys + smp_hhdm_offset + LAPIC_SVR_OFFSET);
     *lapic_svr = LAPIC_SVR_ENABLE;
+
+    /* Configure Local APIC periodic timer on vector 48 (0x30). */
+    volatile uint32_t *div_cfg = (volatile uint32_t *)(uintptr_t)(phys + smp_hhdm_offset + LAPIC_TIMER_DIV_CFG);
+    volatile uint32_t *lvt_timer = (volatile uint32_t *)(uintptr_t)(phys + smp_hhdm_offset + LAPIC_LVT_TIMER_OFFSET);
+    volatile uint32_t *init_cnt = (volatile uint32_t *)(uintptr_t)(phys + smp_hhdm_offset + LAPIC_TIMER_INIT_CNT);
+
+    *div_cfg = 0x3u; /* Divide by 16 */
+    *lvt_timer = LAPIC_TIMER_VECTOR | LAPIC_TIMER_PERIODIC;
+    *init_cnt = 1000000u;
+}
+
+void smp_lapic_eoi(void)
+{
+    if (smp_hhdm_offset == 0)
+        return;
+
+    uint64_t apic_base = rdmsr(IA32_APIC_BASE_MSR);
+    uint64_t phys = apic_base & 0xFFFFF000ULL;
+    volatile uint32_t *eoi = (volatile uint32_t *)(uintptr_t)(phys + smp_hhdm_offset + LAPIC_EOI_OFFSET);
+    *eoi = 0;
 }
 
 static struct cpu_info *find_cpu_by_lapic(uint32_t lapic_id)

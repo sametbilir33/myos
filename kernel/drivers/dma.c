@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <boot/limine.h>
 #include <memory/dma.h>
+#include <memory/pmm.h>
 #include <core/spinlock.h>
 #include <runtime/serial.h>
 
@@ -29,8 +30,15 @@ bool dma_init(
         return false;
     }
 
-    region_count = 0;
     direct_map_offset = hhdm_offset;
+
+    if (pmm_is_initialized() || pmm_init(memmap, hhdm_offset)) {
+        initialized = true;
+        serial_write("[DMA] Backed by PMM page allocator\n");
+        return true;
+    }
+
+    region_count = 0;
 
     for (uint64_t i = 0; i < memmap->entry_count; i++) {
         struct limine_memmap_entry *entry = memmap->entries[i];
@@ -89,6 +97,18 @@ void *dma_alloc(size_t size, uint64_t *physical_address) {
     uint64_t rounded =
         ((uint64_t)size + PAGE_SIZE - 1) &
         ~(uint64_t)(PAGE_SIZE - 1);
+
+    if (pmm_is_initialized()) {
+        size_t pages = (size_t)(rounded / PAGE_SIZE);
+        uint64_t phys = pmm_alloc_pages(pages);
+        if (phys == 0)
+            return NULL;
+
+        if (physical_address)
+            *physical_address = phys;
+
+        return (void *)(uintptr_t)(phys + direct_map_offset);
+    }
 
     uint64_t flags = spinlock_acquire_irqsave(&dma_lock);
 
