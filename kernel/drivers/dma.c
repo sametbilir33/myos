@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <boot/limine.h>
 #include <memory/dma.h>
+#include <core/spinlock.h>
 #include <runtime/serial.h>
 
 #define PAGE_SIZE 4096
@@ -17,6 +18,7 @@ static struct dma_region regions[MAX_REGIONS];
 static size_t region_count;
 static uint64_t direct_map_offset;
 static bool initialized;
+static spinlock_t dma_lock = SPINLOCK_INIT;
 
 bool dma_init(
     struct limine_memmap_response *memmap,
@@ -88,6 +90,8 @@ void *dma_alloc(size_t size, uint64_t *physical_address) {
         ((uint64_t)size + PAGE_SIZE - 1) &
         ~(uint64_t)(PAGE_SIZE - 1);
 
+    uint64_t flags = spinlock_acquire_irqsave(&dma_lock);
+
     for (size_t i = 0; i < region_count; i++) {
         uint64_t start = regions[i].next;
 
@@ -106,6 +110,7 @@ void *dma_alloc(size_t size, uint64_t *physical_address) {
         }
 
         regions[i].next = end;
+        spinlock_release_irqrestore(&dma_lock, flags);
 
         volatile uint8_t *ptr =
             (volatile uint8_t *)(uintptr_t)
@@ -119,6 +124,8 @@ void *dma_alloc(size_t size, uint64_t *physical_address) {
 
         return (void *)(uintptr_t)(start + direct_map_offset);
     }
+
+    spinlock_release_irqrestore(&dma_lock, flags);
 
     serial_write("[DMA] Allocation failed, bytes: ");
     serial_write_dec(size);

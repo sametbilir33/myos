@@ -133,6 +133,14 @@ void interrupts_init(void)
                  (uintptr_t)timer_irq_handler,
                  code_selector);
 
+    interrupts_load_idt();
+
+    pic_remap();
+    pit_init();
+}
+
+void interrupts_load_idt(void)
+{
     struct idtr descriptor = {
         .limit = (uint16_t)(sizeof(idt) - 1),
         .base = (uint64_t)(uintptr_t)&idt[0]
@@ -142,9 +150,6 @@ void interrupts_init(void)
                       :
                       : "m"(descriptor)
                       : "memory");
-
-    pic_remap();
-    pit_init();
 }
 
 void interrupts_enable(void)

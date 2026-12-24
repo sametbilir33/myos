@@ -3,7 +3,9 @@
 #include <boot/limine.h>
 #include <graphics/graphics.h>
 #include <core/process.h>
+#include <core/scheduler.h>
 #include <gui/compositor.h>
+#include <arch/x86_64/smp.h>
 #include <runtime/serial.h>
 #include <gui/cursor.h>
 #include <gui/events.h>
@@ -27,6 +29,12 @@ __attribute__((used, section(".limine_requests"))) static volatile struct limine
     .id = LIMINE_MEMMAP_REQUEST_ID,
     .revision = 0,
     .response = 0};
+
+__attribute__((used, section(".limine_requests"))) static volatile struct limine_mp_request mp_request = {
+    .id = LIMINE_MP_REQUEST_ID,
+    .revision = 0,
+    .response = 0,
+    .flags = 0};
 
 __attribute__((used, section(".limine_requests_end"))) static volatile uint64_t limine_requests_end_marker[] = LIMINE_REQUESTS_END_MARKER;
 
@@ -657,6 +665,9 @@ void kernel_main(void)
         }
         else
         {
+            scheduler_init();
+            smp_init((struct limine_mp_response *)mp_request.response, hhdm_offset);
+
             if (graphics_enable_backbuffer())
             {
                 serial_write("[BOOT] Graphics engine double buffering ready\n");
@@ -823,6 +834,7 @@ void kernel_main(void)
 
         if (!got_packet)
         {
+            scheduler_yield();
             __asm__ volatile("sti\n\t"
                              "hlt"
                              :
