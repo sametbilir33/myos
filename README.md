@@ -86,7 +86,7 @@ Run these commands from the repository root:
 ```bash
 rm -rf build/
 cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-x86_64.cmake
-cmake --build build
+cmake --build build -j$(nproc)
 ```
 
 After a successful build, the ISO should be available at `build/myos.iso`.

@@ -653,6 +653,7 @@ static void update_clock(void)
     redraw_region((int)framebuffer_width() - 80, 0, 80, SCREEN_BAR_HEIGHT);
     redraw_region(cursor_x, cursor_y, CURSOR_W, CURSOR_H);
     cursor_draw_at(cursor_x, cursor_y);
+    graphics_present();
 }
 
 static void stop_with_error(const char *message)
@@ -739,6 +740,15 @@ void kernel_main(void)
         }
         else
         {
+            if (graphics_enable_backbuffer())
+            {
+                serial_write("[BOOT] Graphics engine double buffering ready\n");
+            }
+            else
+            {
+                serial_write("[WARN] Graphics engine running without backbuffer\n");
+            }
+
             uint64_t test_phys = 0;
             void *test_virt = dma_alloc(4096, &test_phys);
 
@@ -835,6 +845,7 @@ void kernel_main(void)
         cursor_y = (int)framebuffer_height() - CURSOR_H;
 
     cursor_draw_at(cursor_x, cursor_y);
+    graphics_present();
     serial_write("[BOOT] Desktop ready\n");
 
     static uint8_t mouse_buttons[USB_MOUSE_LIMIT] = {0};
@@ -954,6 +965,7 @@ void kernel_main(void)
             gui_events_dispatch();
 
             cursor_draw_at(cursor_x, cursor_y);
+            graphics_present();
         }
 
         previous_buttons = buttons;
