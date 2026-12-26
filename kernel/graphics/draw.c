@@ -281,12 +281,37 @@ void graphics_blit_region(int dst_x, int dst_y, const struct gfx_surface *src, i
     if (width <= 0 || height <= 0)
         return;
 
-    for (int sy = 0; sy < height; sy++) {
-        const uint32_t *srow = src->pixels + (uint64_t)(src_y + sy) * src->stride + src_x;
-        for (int sx = 0; sx < width; sx++) {
-            graphics_set_pixel(dst_x + sx, dst_y + sy, srow[sx]);
+    struct gfx_surface screen = graphics_backbuffer_surface();
+    if (!screen.pixels) {
+        for (int sy = 0; sy < height; sy++) {
+            const uint32_t *srow = src->pixels + (uint64_t)(src_y + sy) * src->stride + src_x;
+            for (int sx = 0; sx < width; sx++)
+                graphics_set_pixel(dst_x + sx, dst_y + sy, srow[sx]);
         }
+        return;
     }
+
+    /* Kirpmayi bir kez yap (ekran + clip), sonra satirlari dogrudan kopyala. */
+    struct gfx_rect clip;
+    graphics_get_clip(&clip);
+
+    int x1 = dst_x > clip.x ? dst_x : clip.x;
+    int y1 = dst_y > clip.y ? dst_y : clip.y;
+    int x2 = dst_x + width < clip.x + clip.width ? dst_x + width : clip.x + clip.width;
+    int y2 = dst_y + height < clip.y + clip.height ? dst_y + height : clip.y + clip.height;
+
+    if (x1 >= x2 || y1 >= y2)
+        return;
+
+    for (int y = y1; y < y2; y++) {
+        const uint32_t *s = src->pixels + (uint64_t)(src_y + y - dst_y) * src->stride
+                            + src_x + (x1 - dst_x);
+        uint32_t *d = screen.pixels + (uint64_t)y * screen.stride + x1;
+        size_t n = (size_t)(x2 - x1);
+        __asm__ volatile("rep movsl" : "+D"(d), "+S"(s), "+c"(n) :: "memory");
+    }
+
+    graphics_mark_dirty(x1, y1, x2 - x1, y2 - y1);
 }
 
 void graphics_blit_surface_alpha(int dst_x, int dst_y, const struct gfx_surface *src, int src_x, int src_y, int width, int height, uint8_t alpha)

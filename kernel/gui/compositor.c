@@ -239,8 +239,13 @@ void compositor_move_window(uint32_t id, int x, int y)
     win->x = x;
     win->y = y;
 
-    compositor_render_region(old_x, old_y, win->width, win->height);
-    compositor_render_region(x, y, win->width, win->height);
+    /* Eski ve yeni konumu kapsayan tek dikdortgeni bir kez ciz. */
+    int left = old_x < x ? old_x : x;
+    int top = old_y < y ? old_y : y;
+    int right = (old_x > x ? old_x : x) + win->width;
+    int bottom = (old_y > y ? old_y : y) + win->height;
+
+    compositor_render_region(left, top, right - left, bottom - top);
 }
 
 void compositor_raise_window(uint32_t id)
